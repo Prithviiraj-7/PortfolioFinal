@@ -7,7 +7,7 @@
 
 const projectNotes = {
   skillbridge: [
-    'Know how to code? Swap a coding lesson for a guitar lesson.',
+    'Know how to code? Swap a frontend lesson for a DevOps lesson.',
     'If you’d rather pay for a lesson, check the teaching offers. Start with whatever fits your budget.',
     'Got something you can teach? Check the learning requests. Someone might already be looking for it.',
   ],
