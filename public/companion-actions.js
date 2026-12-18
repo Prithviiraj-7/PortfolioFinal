@@ -1,10 +1,10 @@
 export function createCompanionActions(button, perch, onSit) {
   let timer;
-  const sheet = new Image();
-  sheet.src = new URL('./hoodie-gestures.webp', import.meta.url).href;
+  let idleDeadline = 0;
 
   function stop() {
     clearTimeout(timer);
+    timer = undefined;
     delete button.dataset.action;
   }
 
@@ -20,19 +20,32 @@ export function createCompanionActions(button, perch, onSit) {
   }
 
   function idle() {
-    stop();
     if (!perch() || document.hidden) return;
-    timer = setTimeout(() => {
-      if (!canSit()) return;
-      button.dataset.action = 'sit';
-      onSit();
-    }, 3200);
+    if (button.dataset.action === 'five' || button.dataset.action === 'bow') return;
+    if (button.dataset.action === 'sit') delete button.dataset.action;
+    idleDeadline = performance.now() + 3200;
+    if (!timer) timer = setTimeout(sitWhenIdle, 3200);
+  }
+
+  function sitWhenIdle() {
+    const remaining = idleDeadline - performance.now();
+    if (remaining > 0) {
+      timer = setTimeout(sitWhenIdle, remaining);
+      return;
+    }
+    timer = undefined;
+    if (!canSit()) return;
+    button.dataset.action = 'sit';
+    onSit();
   }
 
   function play(name, duration) {
     stop();
     button.dataset.action = name;
-    timer = setTimeout(idle, duration);
+    timer = setTimeout(() => {
+      stop();
+      idle();
+    }, duration);
   }
 
   function highFive(point) {

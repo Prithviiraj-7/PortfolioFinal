@@ -2,6 +2,10 @@ import Lenis from './vendor/lenis/lenis.mjs';
 import { createScene } from './art.js';
 import { createCursorTrail } from './cursor-trail.js';
 import { createCompanion } from './companion.js';
+import { createDrawer } from './drawer.js';
+import { setupResumeDownloads } from './resume-download.js';
+
+setupResumeDownloads();
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const coarsePointer = matchMedia('(pointer: coarse)');
@@ -9,7 +13,6 @@ const root = document.documentElement;
 const hero = document.querySelector('.hero');
 const stage = document.querySelector('.hero-stage');
 const heroArtwork = document.querySelector('.hero-media');
-const heroMedia = heroArtwork.querySelector('canvas');
 const heroCenter = document.querySelector('.hero-center');
 const heroBottom = document.querySelector('.hero-bottom');
 const progressBar = document.querySelector('.page-progress');
@@ -21,16 +24,83 @@ const companion = createCompanion(redraw, top => {
   if (lenis) lenis.scrollTo(top, { immediate: true });
   else window.scrollTo({ top, behavior: 'instant' });
 });
+const copyAttempts = new WeakMap();
+
+async function copyEmail(trigger) {
+  const email = trigger.dataset.copyEmail;
+  const label = trigger.querySelector('span') ?? trigger;
+  const status = trigger.parentElement.querySelector('.copy-status');
+  const previous = copyAttempts.get(trigger);
+  const attempt = { defaultLabel: previous?.defaultLabel ?? label.textContent };
+  clearTimeout(previous?.timer);
+  copyAttempts.set(trigger, attempt);
+  label.textContent = attempt.defaultLabel;
+  trigger.classList.remove('is-copied');
+  status.classList.remove('is-visible');
+  status.textContent = '';
+
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(email);
+      copied = true;
+    }
+  } catch {}
+
+  if (copyAttempts.get(trigger) !== attempt || !trigger.isConnected) return;
+  label.textContent = copied ? 'Copied!' : 'Copy failed';
+  trigger.classList.toggle('is-copied', copied);
+  status.classList.toggle('is-visible', !copied);
+  status.textContent = copied ? 'Email address copied.' : `Select and copy ${email}`;
+  if (copied) pulseSceneAt(horizonScene, trigger);
+
+  attempt.timer = setTimeout(() => {
+    label.textContent = attempt.defaultLabel;
+    trigger.classList.remove('is-copied');
+    if (copied) status.textContent = '';
+    copyAttempts.delete(trigger);
+  }, 1800);
+}
+function pulseSceneAt(scene, anchor) {
+  if (!fullMotion || !scene || !anchor) return;
+  const layer = scene.element.getBoundingClientRect();
+  if (!layer.width || !layer.height) return;
+  const rect = anchor.getBoundingClientRect();
+  scene.pulse(
+    (rect.left + rect.width * .5 - layer.left) / layer.width,
+    (rect.top + rect.height * .5 - layer.top) / layer.height,
+    time,
+  );
+  redraw();
+}
+const drawer = createDrawer({
+  onOpen: () => lenis?.stop(),
+  onClose: () => {
+    if (fullMotion) lenis?.start();
+  },
+});
 const clamp = (n) => Math.min(1, Math.max(0, n));
 const ease = 'cubic-bezier(.22,1,.36,1)';
-const scenes = Array.from(document.querySelectorAll('[data-scene]'), (canvas) => createScene(canvas, invalidateArtwork)).filter(Boolean);
+const scenes = Array.from(document.querySelectorAll('[data-scene]'), (canvas) => createScene(canvas, () => {
+  staticNeedsPaint = true;
+  redraw();
+}, redraw)).filter(Boolean);
 const sceneMetrics = scenes.map((scene) => ({
   scene,
-  bounds: scene.element === heroMedia ? hero : scene.element.closest('[data-art-reveal], .about-signals'),
+  bounds: scene.element.dataset.scene === 'portal' ? hero : scene.element.closest('[data-art-reveal], .about-signals'),
   parallax: !['portal', 'stack', 'signals'].includes(scene.element.dataset.scene),
-  top: 0, height: 0, progress: 0, visible: false, parallaxStep: -1, coverage: 0, paintedAt: 0,
+  top: 0, height: 0, progress: 0, visible: false, parallaxStep: -1, nearViewport: true,
 }));
+const metricsByBounds = new Map(sceneMetrics.map(metric => [metric.bounds, metric]));
+const sceneVisibility = new IntersectionObserver(entries => {
+  for (const entry of entries) metricsByBounds.get(entry.target).nearViewport = entry.isIntersecting;
+  scrollDirty = true;
+  redraw();
+}, { rootMargin: '120px' });
+for (const bounds of metricsByBounds.keys()) sceneVisibility.observe(bounds);
+
 const signalsScene = scenes.find(({ element }) => element.dataset.scene === 'signals');
+const horizonScene = scenes.find(({ element }) => element.dataset.scene === 'horizon');
 const animations = new Map();
 const headingLift = [
   { transform: 'perspective(700px) translate3d(-.08em, 1.16em, 0) rotateX(-54deg) rotateZ(-5deg) scaleY(1.12)', opacity: 0, easing: 'cubic-bezier(.18,.62,.30,1)' },
@@ -50,10 +120,10 @@ let lenis = null;
 let scrollClock = 0;
 let lastFrame = 0;
 let refreshInterval = 1000 / 60;
-let averagePaint = 0;
+
 let lastRender = 0;
 let nextRender = 0;
-let lastScrollAt = -Infinity;
+
 let time = 0;
 let x = 0, y = 0, targetX = 0, targetY = 0;
 let fullMotion = false;
@@ -65,6 +135,11 @@ let positionedAt = -1;
 let visibleArtwork = 0;
 let activeNav = null;
 let lastHeroLift;
+let fxRaf = 0;
+let fxX = -999;
+let fxY = -999;
+const litNodes = new Set();
+const magneticNodes = new Set();
 
 function play(element, frames, options) {
   animations.get(element)?.cancel();
@@ -298,10 +373,9 @@ function measureLayout() {
     const rect = metric.bounds.getBoundingClientRect();
     metric.top = rect.top + currentScroll;
     metric.height = rect.height;
-    metric.paintedAt = 0;
   }
   for (const entry of navSections) entry.top = entry.section.getBoundingClientRect().top + currentScroll;
-  companion.measure(currentScroll);
+  companion.measure(currentScroll, scrollRange);
   layoutDirty = false;
 }
 
@@ -337,13 +411,11 @@ function positionArtwork(currentScroll) {
   for (const metric of sceneMetrics) {
     const top = metric.top - currentScroll;
     const onscreen = top < viewport && top + metric.height > 0;
-    metric.visible = fullMotion && onscreen;
+    metric.visible = fullMotion && onscreen && metric.nearViewport;
     if (!metric.visible) continue;
     visibleArtwork++;
-    const overlap = Math.min(viewport, top + metric.height) - Math.max(0, top);
-    metric.coverage = overlap / viewport;
     const travel = clamp((viewport - top) / (viewport + metric.height));
-    metric.progress = metric.scene.element === heroMedia ? heroProgress : travel;
+    metric.progress = metric.scene.element.dataset.scene === 'portal' ? heroProgress : travel;
     const step = Math.round(travel * 208);
     if (metric.parallax && step !== metric.parallaxStep) {
       metric.parallaxStep = step;
@@ -365,12 +437,13 @@ function render(now) {
   if (layoutDirty) measureLayout();
   const traveling = companion.advanceTravel();
   const currentScroll = scrollY;
-  if (positionedAt >= 0 && currentScroll !== positionedAt) lastScrollAt = now;
+
   if (scrollDirty || currentScroll !== positionedAt) positionArtwork(currentScroll);
+  for (const metric of sceneMetrics) metric.scene.present(!fullMotion || metric.visible);
   if (!fullMotion && staticNeedsPaint) {
     for (const { scene } of sceneMetrics) {
       scene.element.style.transform = '';
-      scene.draw(0, scene.element === heroMedia ? 0 : .49);
+      scene.draw(0, scene.element.dataset.scene === 'portal' ? 0 : .49);
     }
     for (const metric of sceneMetrics) metric.parallaxStep = -1;
     staticNeedsPaint = false;
@@ -380,35 +453,17 @@ function render(now) {
   if (!visibleArtwork) {
     lastRender = nextRender = 0;
   } else if (now + 1 >= nextRender) {
-    const paintStart = performance.now();
-    const scrolling = now - lastScrollAt < 140;
-    const touch = coarsePointer.matches;
-    const cadence = scrolling ? (touch ? 64 : 25) : (touch ? 1000 / 30 : 1000 / 60);
-    let nextScene;
-    let best = -Infinity;
+    const delta = lastRender ? Math.min(now - lastRender, 50) : 1000 / 60;
+    time += delta / 1000;
+    lastRender = now;
+    const follow = 1 - Math.exp(-delta / 310);
+    x += (targetX - x) * follow;
+    y += (targetY - y) * follow;
     for (const metric of sceneMetrics) {
-      if (!metric.visible) continue;
-      if (scrolling && touch && metric.paintedAt) continue;
-      const wait = cadence * (metric.coverage < .22 ? 2 : 1);
-      const age = now - metric.paintedAt;
-      if (metric.paintedAt && age + 1 < wait) continue;
-      const priority = (metric.paintedAt ? age / wait : 3) + metric.coverage;
-      if (priority <= best) continue;
-      best = priority;
-      nextScene = metric;
+      if (metric.visible) metric.scene.draw(time, metric.progress, x, y);
     }
-    if (nextScene) {
-      const delta = lastRender ? Math.min(now - lastRender, 50) : cadence;
-      time += delta / 1000;
-      lastRender = now;
-      const follow = 1 - Math.exp(-delta / 310);
-      x += (targetX - x) * follow;
-      y += (targetY - y) * follow;
-      nextScene.scene.draw(time, nextScene.progress, x, y);
-      nextScene.paintedAt = now;
-      averagePaint += (performance.now() - paintStart - averagePaint) * .16;
-      nextRender = now + Math.max(scrolling ? cadence : cadence * .5, averagePaint * 3);
-    }
+    const cadence = 1000 / 60;
+    nextRender = nextRender && now - nextRender < cadence ? nextRender + cadence : now + cadence;
   }
   if (visibleArtwork || trailActive || companionActive || lenis?.isScrolling === 'smooth') redraw();
   else lastFrame = 0;
@@ -434,8 +489,10 @@ function updateMotion() {
   if (fullMotion) {
     lenis = new Lenis({ autoRaf: false, smoothWheel: true, syncTouch: false, lerp: .115, anchors: false });
     lenis.on('virtual-scroll', redraw);
+    if (drawer.isOpen()) lenis.stop();
   }
   trail.setMotion(fullMotion);
+  if (!fullMotion) clearPointerFx();
   invalidateArtwork();
 }
 
@@ -447,6 +504,16 @@ function interruptScroll() {
 }
 
 document.addEventListener('click', (event) => {
+  const projectTrigger = event.target.closest?.('[data-open-project]');
+  if (projectTrigger) {
+    drawer.openProject(projectTrigger.dataset.openProject, projectTrigger);
+    return;
+  }
+  const copyTrigger = event.target.closest?.('[data-copy-email]');
+  if (copyTrigger) {
+    copyEmail(copyTrigger);
+    return;
+  }
   const link = event.target.closest?.('a[href^="#"]');
   if (!link || !lenis || event.defaultPrevented || event.button !== 0 ||
     event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -457,6 +524,7 @@ document.addEventListener('click', (event) => {
   const target = document.getElementById(link.hash.slice(1));
   if (!target) return;
 
+  drawer.close();
   companion.cancelTravel();
   event.preventDefault();
   if (location.hash !== link.hash) history.pushState(null, '', link.hash);
@@ -482,13 +550,19 @@ window.addEventListener('keydown', (event) => {
 });
 
 reduced.addEventListener('change', updateMotion);
-window.addEventListener('resize', () => {
-  trail.invalidateSize();
-  invalidateArtwork();
-}, { passive: true });
+let resizeTimer;
+function scheduleLayout() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    trail.invalidateSize();
+    invalidateArtwork();
+  }, 100);
+}
+window.addEventListener('resize', scheduleLayout, { passive: true });
 window.addEventListener('scroll', redraw, { passive: true });
-new ResizeObserver(invalidateArtwork).observe(document.body);
-document.fonts.ready.then(invalidateArtwork);
+new ResizeObserver(scheduleLayout).observe(document.body);
+companion.ready.then(invalidateArtwork);
+document.fonts.ready.then(scheduleLayout);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     cancelAnimationFrame(frame);
@@ -502,26 +576,129 @@ window.addEventListener('pointermove', (event) => {
   targetX = (event.clientX / (viewportWidth || 1) - .5) * 2;
   targetY = (event.clientY / (viewport || 1) - .5) * 2;
   trail.move(event);
+  schedulePointerFx(event.clientX, event.clientY);
 }, { passive: true });
 document.documentElement.addEventListener('pointerleave', () => {
   targetX = targetY = 0;
+  clearPointerFx();
 });
+window.addEventListener('blur', clearPointerFx);
+
+function clearPointerFx() {
+  if (fxRaf) {
+    cancelAnimationFrame(fxRaf);
+    fxRaf = 0;
+  }
+  for (const node of litNodes) {
+    node.style.removeProperty('--fx');
+    node.style.removeProperty('--fy');
+    node.style.setProperty('--fl', '0');
+  }
+  litNodes.clear();
+  for (const node of magneticNodes) {
+    node.style.removeProperty('--mx');
+    node.style.removeProperty('--my');
+  }
+  magneticNodes.clear();
+}
+
+const flashlightSelector = '.action-blend, .skill-category li, .drawer-case-block';
+const magneticSelector = '.button, .action-blend, .round-arrow, .chapter-next';
+const pointerSelector = `${flashlightSelector}, ${magneticSelector}`;
+const nearbyTargets = new Set();
+const pointerVisibility = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (isIntersecting && target.isConnected) nearbyTargets.add(target);
+    else {
+      nearbyTargets.delete(target);
+      if (litNodes.delete(target)) target.style.setProperty('--fl', '0');
+      if (magneticNodes.delete(target)) {
+        target.style.removeProperty('--mx');
+        target.style.removeProperty('--my');
+      }
+    }
+  }
+}, { rootMargin: '220px' });
+for (const node of document.querySelectorAll(pointerSelector)) pointerVisibility.observe(node);
+const drawerBody = document.querySelector('.drawer-body');
+const drawerTargets = new MutationObserver(records => {
+  for (const record of records) {
+    for (const node of record.removedNodes) {
+      if (!(node instanceof Element)) continue;
+      for (const target of [node, ...node.querySelectorAll(pointerSelector)]) {
+        pointerVisibility.unobserve(target);
+        nearbyTargets.delete(target);
+        litNodes.delete(target);
+        magneticNodes.delete(target);
+      }
+    }
+  }
+  for (const target of drawerBody.querySelectorAll(pointerSelector)) pointerVisibility.observe(target);
+});
+if (drawerBody) drawerTargets.observe(drawerBody, { childList: true });
+
+function applyPointerFx() {
+  fxRaf = 0;
+  if (!fullMotion || coarsePointer.matches) return;
+  const measurements = [];
+  for (const node of nearbyTargets) {
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom < -220 || rect.top > (viewport || innerHeight) + 220) continue;
+    measurements.push([node, rect]);
+  }
+  const radius = 220;
+  for (const [node, rect] of measurements) {
+    const x = fxX - rect.left;
+    const y = fxY - rect.top;
+    const dx = Math.max(0, -x, x - rect.width);
+    const dy = Math.max(0, -y, y - rect.height);
+    const dist = Math.hypot(dx, dy);
+    if (node.matches(flashlightSelector)) {
+      if (dist < radius) {
+        node.style.setProperty('--fx', `${x.toFixed(1)}px`);
+        node.style.setProperty('--fy', `${y.toFixed(1)}px`);
+        node.style.setProperty('--fl', '1');
+        litNodes.add(node);
+      } else if (litNodes.delete(node)) {
+        node.style.setProperty('--fl', '0');
+      }
+    }
+    if (node.matches(magneticSelector)) {
+      if (dist === 0) {
+        const mx = Math.max(-4.5, Math.min(4.5, (x - rect.width / 2) * .12));
+        const my = Math.max(-3.5, Math.min(3.5, (y - rect.height / 2) * .16));
+        node.style.setProperty('--mx', `${mx.toFixed(2)}px`);
+        node.style.setProperty('--my', `${my.toFixed(2)}px`);
+        magneticNodes.add(node);
+      } else if (magneticNodes.delete(node)) {
+        node.style.removeProperty('--mx');
+        node.style.removeProperty('--my');
+      }
+    }
+  }
+}
+
+function schedulePointerFx(clientX, clientY) {
+  fxX = clientX;
+  fxY = clientY;
+  if (!fxRaf) fxRaf = requestAnimationFrame(applyPointerFx);
+}
 
 const stackDemo = document.querySelector('.stack-demo');
-const stackCanvas = stackDemo.querySelector('canvas');
 const stackDescription = stackDemo.querySelector('#stack-description');
 const stackControls = stackDemo.querySelector('.stack-controls');
 const layerDescriptions = {
   interface: stackDescription.textContent,
-  api: 'I use Express and REST APIs to connect features like search and product listings to the server.',
-  database: 'I’ve used MongoDB and Firestore to store product listings, study logs, and progress.',
+  api: 'ShopKart is a good example of how I connect a frontend to an API. The search box and category filter send query parameters to Express, and the backend returns the matching products.',
+  database: 'In ShopKart, I query the MongoDB product catalog by category and keyword. In the study tracker, I load logs, projects and resources from Firestore under the signed-in user’s ID.',
+  ai: 'I’ve used NumPy, Pandas and Matplotlib to work with data. Something I’d like to try in SkillBridge is matching a request such as “help with my first website” to an HTML or CSS lesson using embeddings.',
 };
 stackControls.addEventListener('click', (event) => {
   const control = event.target.closest('button[data-layer]');
   if (!control || control.getAttribute('aria-pressed') === 'true') return;
   stackControls.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed', 'false');
   control.setAttribute('aria-pressed', 'true');
-  stackCanvas.dataset.layer = control.dataset.layer;
+  stackDemo.querySelector('canvas').dataset.layer = control.dataset.layer;
   stackDescription.textContent = layerDescriptions[control.dataset.layer];
   if (fullMotion) {
     play(stackDescription, [
@@ -548,11 +725,30 @@ for (const milestone of document.querySelectorAll('details.credential')) {
   milestone.addEventListener('toggle', () => {
     if (!fullMotion || !milestone.open) return;
     pulseFromTimeline(milestone.querySelector('summary'));
-    play(milestone.querySelector('p'), [
-      { opacity: .20, transform: 'translate3d(-7px, 0, 0)' }, { opacity: 1, transform: 'none' },
-    ], { duration: 460 });
+    const body = milestone.querySelector('p');
+    const expandedHeight = body.offsetHeight;
+    for (let row = milestone.nextElementSibling; row; row = row.nextElementSibling) {
+      play(row, [
+        { transform: `translate3d(0, ${-expandedHeight}px, 0)` },
+        { transform: 'none' },
+      ], { duration: 420 });
+    }
+    play(body, [
+      { opacity: 0, transform: 'translate3d(-7px, 0, 0) scaleY(.1)' },
+      { opacity: 1, transform: 'none' },
+    ], { duration: 420 });
   });
 }
+
+document.querySelector('.skills')?.addEventListener('pointerenter', (event) => {
+  const pill = event.target.closest?.('.skill-category li');
+  if (pill) pulseSceneAt(signalsScene, pill);
+}, true);
+
+document.querySelector('.contact-actions')?.addEventListener('pointerenter', (event) => {
+  const control = event.target.closest?.('a, button');
+  if (control) pulseSceneAt(horizonScene, control);
+}, true);
 
 function replayOnEntry(groups, fraction, reveal) {
   const armed = new Set(groups.keys());
@@ -563,9 +759,8 @@ function replayOnEntry(groups, fraction, reveal) {
         if (armed.has(target)) continue;
         armed.add(target);
         pending?.setAttribute('data-reveal-pending', '');
-        const scope = pending ?? target;
         for (const [element, animation] of animations) {
-          if (scope.contains(element)) animation.cancel();
+          if (target.contains(element)) animation.cancel();
         }
       } else if (intersectionRatio > 0 && intersectionRatio + .0001 >= fraction && armed.delete(target)) {
         pending?.removeAttribute('data-reveal-pending');
@@ -601,7 +796,7 @@ replayOnEntry(textGroups, .12, (group, heading) => {
     play(element,
       [{ transform: fullMotion ? 'translate3d(0, 27px, 0)' : 'none', opacity: fullMotion ? .26 : .62 }, { transform: 'none', opacity: 1 }],
       { duration: fullMotion ? 800 : 480, delay: start, fill: 'backwards' });
-    if (!fullMotion || coarsePointer.matches || !element.matches('.tags, .socials, .skill-category')) return;
+    if (!fullMotion || coarsePointer.matches || !element.matches('.tags, .socials, .skill-category, .chapter-actions, .contact-actions')) return;
     const items = element.matches('.skill-category') ? element.querySelectorAll('li') : element.children;
     [...items].forEach((item, itemIndex) => play(item,
       [{ opacity: 0, transform: 'translate3d(0, 10px, 0)' }, { opacity: 1, transform: 'none' }],

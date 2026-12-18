@@ -22,4 +22,4 @@ Open [the local portfolio](http://127.0.0.1:4173/) and leave the terminal runnin
 
 ## Deploy
 
-Vercel serves `public/` without a build step. If the portfolio lives inside a larger GitHub repository, set the Vercel project's Root Directory to `Portfolio-website`. The deployed résumé is `public/Prithviraj_Resume.pdf`.
+Vercel serves `public/` without a build step. If the portfolio lives inside a larger GitHub repository, set the Vercel project's Root Directory to `Portfolio-website`. The deployed résumé is `public/Prithviraj_S.pdf`.

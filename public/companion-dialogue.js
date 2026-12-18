@@ -1,36 +1,36 @@
 ﻿const greetings = {
-  hero: ['Hey! Glad you’re here.', 'Go on, see how far you can throw me.', 'Okay, one more jump.'],
-  work: ['Pick a project. I’ll come with you.', 'Wait up, I’ve got little legs.'],
-  about: ['This is where you get to know Prithvi.', 'I’m just here for the hoodie.'],
-  contact: ['Got something in mind? Send Prithvi an email.', 'Tell him the little guy sent you.'],
+  hero: ['Hello! I’m Hoodie. Welcome to Prithviraj’s portfolio.', 'SkillBridge is Prithviraj’s current project.', 'Feel free to tap me while exploring the portfolio.'],
+  work: ['I’ll point out some of the technical details as you explore.', 'The “How it works” buttons explain each project in more detail.'],
+  about: ['The interactive diagram shows how Prithviraj uses different tools in his projects.', 'My landings use the actual positions of the headings on this page.'],
+  contact: ['Thank you for taking the time to explore Prithviraj’s work.', 'Prithviraj would be happy to connect by email or LinkedIn.'],
 };
 
 const projectNotes = {
   skillbridge: [
-    'Know how to code? Swap a frontend lesson for a DevOps lesson.',
-    'If you’d rather pay for a lesson, check the teaching offers. Start with whatever fits your budget.',
-    'Got something you can teach? Check the learning requests. Someone might already be looking for it.',
+    'SkillBridge uses a single Post model for both kinds of listing, with a type field to tell them apart.',
+    'Accepting a listing request closes it and declines competing requests in the same MongoDB transaction.',
+    'Lesson confirmations and ratings live in a separate TeachingSession model.',
   ],
   shopkart: [
-    'Pick a category on ShopKart, then filter for what you want.',
-    'Curious how it works? React shows the listings, Express fetches them, and MongoDB stores them.',
+    'ShopKart sends the search term, category and sort order in one API request.',
+    'The backend checks the stock before changing the cart quantity.',
+    'At checkout, Express calculates the total using prices from MongoDB.',
   ],
   tracker: [
-    'Keep your study notes, projects, and useful links in one place.',
-    'Set a goal for the week and log what you get done. You can see your progress and your streak on the dashboard.',
-    'The tracker saves your study logs and progress in Firestore, so they’re there when you come back.',
+    'Each account has its own logs, projects and resources in Firestore.',
+    'The streak calculator uses a Set so logs on the same date count once.',
   ],
   finance: [
-    'Wondering where your money went this month? Check the charts.',
-    'Take a look at the charts. You can dig into where you spent the most.',
-    'Switching currencies? The dashboard fetches the exchange rate for you.',
+    'Transactions and budgets share a FinanceContext and are saved in localStorage.',
+    'The category charts and monthly trends come from the same transaction list.',
+    'The exchange-rate widget fetches INR rates through Axios.',
   ],
 };
 
 const flightLines = {
-  fall: ['Whoa!', 'Here we go!', 'Wheee!'],
-  throw: ['Wheee!', 'That was a good throw!', 'I’m flying!'],
-  travel: ['Wheee!', 'I could get used to this!'],
+  fall: ['Here we go!', 'On my way!', 'A little jump!'],
+  throw: ['What a flight!', 'Here we go!', 'I’m flying!'],
+  travel: ['On to the next project!', 'Let’s keep exploring.'],
 };
 
 export function createDialogue(button, reposition) {
@@ -50,6 +50,15 @@ export function createDialogue(button, reposition) {
   let lastFall = -Infinity;
   const touch = matchMedia('(hover: none) and (pointer: coarse)');
   const chapters = [...document.querySelectorAll('article.chapter')].map(chapter => chapter.id);
+
+  const captionSize = new ResizeObserver(([entry]) => {
+    const box = entry.borderBoxSize[0];
+    if (!box || caption.hidden) return;
+    width = box.inlineSize;
+    height = box.blockSize;
+    reposition();
+  });
+  captionSize.observe(caption, { box: 'border-box' });
 
   function clear() {
     clearTimeout(expiry);
@@ -78,8 +87,6 @@ export function createDialogue(button, reposition) {
       caption.append(hint);
     }
     caption.hidden = false;
-    width = caption.offsetWidth;
-    height = caption.offsetHeight;
     announcement.textContent = tip ? `${text} ${tip}` : text;
     keepUntil = performance.now() + Math.min(1100, duration);
     expiry = setTimeout(clear, duration + (intro && !touch.matches ? 2200 : 0));
@@ -122,7 +129,8 @@ export function createDialogue(button, reposition) {
     const options = greetings[section] ?? greetings.work;
     const index = visits.get(section) ?? 0;
     visits.set(section, index + 1);
-    show(options[index % options.length], 2900);
+    const text = options[index % options.length];
+    show(text, Math.max(2900, 1600 + text.split(/\s+/).length * 220));
   }
 
   function place(x, y, layout, gliding) {
@@ -133,8 +141,7 @@ export function createDialogue(button, reposition) {
     const fitsBelow = y + height + 10 < layout.height;
     const below = fitsBelow && (gliding || y - layout.body - height - gap < layout.header);
     caption.toggleAttribute('data-below', below);
-    caption.style.bottom = below ? 'auto' : `calc(100% + ${gap}px)`;
-    caption.style.left = `${layout.half + center - x}px`;
+    caption.style.transform = `translate3d(calc(-50% + ${center - x}px), ${below ? 0 : -gap}px, 0)`;
     caption.style.setProperty('--tail', `${tail}px`);
   }
 

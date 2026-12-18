@@ -280,9 +280,9 @@ var VirtualScroll = class {
 		window.addEventListener("resize", this.onWindowResize);
 		this.onWindowResize();
 		this.element.addEventListener("wheel", this.onWheel, listenerOptions);
-		this.element.addEventListener("touchstart", this.onTouchStart, listenerOptions);
-		this.element.addEventListener("touchmove", this.onTouchMove, listenerOptions);
-		this.element.addEventListener("touchend", this.onTouchEnd, listenerOptions);
+		this.element.addEventListener("touchstart", this.onTouchStart, { passive: !options.syncTouch });
+		this.element.addEventListener("touchmove", this.onTouchMove, { passive: !options.syncTouch });
+		this.element.addEventListener("touchend", this.onTouchEnd, { passive: !options.syncTouch });
 	}
 	/**
 	* Add an event listener for the given event and callback
@@ -483,12 +483,12 @@ var Lenis = class Lenis {
 		this.dimensions = new Dimensions(wrapper, content, { autoResize });
 		this.updateClassName();
 		this.targetScroll = this.animatedScroll = this.actualScroll;
-		this.options.wrapper.addEventListener("scroll", this.onNativeScroll);
-		this.options.wrapper.addEventListener("scrollend", this.onScrollEnd, { capture: true });
+		this.options.wrapper.addEventListener("scroll", this.onNativeScroll, { passive: true });
+		this.options.wrapper.addEventListener("scrollend", this.onScrollEnd, { capture: true, passive: true });
 		if (this.options.anchors || this.options.stopInertiaOnNavigate) this.options.wrapper.addEventListener("click", this.onClick);
 		this.options.wrapper.addEventListener("pointerdown", this.onPointerDown);
 		this.virtualScroll = new VirtualScroll(eventsTarget, {
-			touchMultiplier,
+			syncTouch, touchMultiplier,
 			wheelMultiplier
 		});
 		this.virtualScroll.on("scroll", this.onVirtualScroll);
@@ -640,7 +640,7 @@ var Lenis = class Lenis {
 		}
 		if (isUnknownGesture) return;
 		if (this.isStopped || this.isLocked) {
-			if (event.cancelable) event.preventDefault();
+			if (event.cancelable && (!isTouch || this.options.syncTouch)) event.preventDefault();
 			return;
 		}
 		if (!(this.options.syncTouch && isTouch || this.options.smoothWheel && isWheel)) {

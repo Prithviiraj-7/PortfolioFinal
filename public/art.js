@@ -7,6 +7,11 @@ const random = (seed) => {
 const stars = Array.from({ length: 178 }, (_, index) => ({
   x: random(index * 3), y: random(index * 3 + 1), z: random(index * 3 + 2),
 }));
+for (const star of stars) {
+  star.speed = .004 + star.z * .01;
+  star.color = `rgba(119,162,255,${.08 + star.z ** 2 * .64})`;
+  star.size = .45 + star.z ** 3 * 1.65;
+}
 const tiles = Array.from({ length: 126 }, (_, i) => ({
   x: i % 14 - 6.5, z: Math.floor(i / 14) - 4, power: random(i + 947),
 })).sort((a, b) => b.z - a.z || b.x - a.x);
@@ -24,7 +29,8 @@ let glowTexture;
 
 function path(ctx, points, { color, width = 1, fill, close = false } = {}) {
   ctx.beginPath();
-  points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  ctx.moveTo(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
   if (close) ctx.closePath();
   if (fill) {
     ctx.fillStyle = fill;
@@ -39,7 +45,7 @@ function path(ctx, points, { color, width = 1, fill, close = false } = {}) {
 
 function glow(ctx, x, y, radius, strength) {
   if (!glowTexture) {
-    glowTexture = document.createElement('canvas');
+    glowTexture = typeof document === 'undefined' ? new OffscreenCanvas(256, 256) : document.createElement('canvas');
     glowTexture.width = glowTexture.height = 256;
     const texture = glowTexture.getContext('2d');
     const light = texture.createRadialGradient(128, 128, 0, 128, 128, 128);
@@ -69,11 +75,11 @@ function lightPacket(ctx, points, start, length) {
 
 function dust(ctx, width, height, time, depth = 0) {
   for (const star of stars) {
-    const phase = (star.y + time * (.004 + star.z * .01) + depth * .5) % 1;
+    const phase = (star.y + time * star.speed + depth * .5) % 1;
     const x = (.5 + (star.x - .5) * (1 + depth * .52)) * width;
     const y = (1 - phase) * height;
-    ctx.fillStyle = `rgba(119,162,255,${.08 + star.z ** 2 * .64})`;
-    const size = .45 + star.z ** 3 * 1.65;
+    ctx.fillStyle = star.color;
+    const size = star.size;
     ctx.fillRect(x, y, size, size * (1 + depth * 5));
   }
 }
@@ -164,14 +170,19 @@ function camera(width, height, progress, x, y, angle = .20) {
   const rx = -.24 + y * .12 + progress * .13;
   const ry = angle + x * .16 - progress * .24;
   const sinX = Math.sin(rx), cosX = Math.cos(rx), sinY = Math.sin(ry), cosY = Math.cos(ry);
-  return ([x, y, z]) => {
+  function into(x, y, z, point) {
     const x2 = x * cosY - z * sinY;
     const z2 = x * sinY + z * cosY;
     const y2 = y * cosX - z2 * sinX;
     const z3 = y * sinX + z2 * cosX;
     const factor = 12 / (12 + z3);
-    return [cx + x2 * unit * factor, cy - y2 * unit * factor];
-  };
+    point[0] = cx + x2 * unit * factor;
+    point[1] = cy - y2 * unit * factor;
+    return point;
+  }
+  const project = ([x, y, z]) => into(x, y, z, []);
+  project.into = into;
+  return project;
 }
 
 function sceneBase(frame, strength = .32) {
@@ -180,18 +191,29 @@ function sceneBase(frame, strength = .32) {
   glow(ctx, width * (width < 750 ? .53 : .72), height * .42, Math.min(width * .85, height * .76), strength + progress * .07);
 }
 
+const bridgeSamples = Array.from({ length: 135 }, (_, index) => {
+  const a = index / 134 * TAU;
+  return { x: Math.cos(2 * a), y: Math.sin(2 * a) * .84, cos: Math.cos(3 * a), sin: Math.sin(3 * a) };
+});
+const bridgePoints = bridgeSamples.map(() => [0, 0]);
+
 function bridge(frame) {
   const { ctx, width, height, progress, time, x, y } = frame;
   sceneBase(frame, .49);
   const project = camera(width, height, progress, x, y, .24 + Math.sin(time * .28) * .12);
   for (let row = 0; row < 25; row++) {
     const offset = row / 25 * TAU;
-    const points = Array.from({ length: 135 }, (_, index) => {
-      const a = index / 134 * TAU;
-      const b = 3 * a + offset + time * .27;
-      const radius = 2.18 + (.83 + .40 * Math.cos(offset)) * Math.cos(b);
-      return project([radius * Math.cos(a * 2), radius * Math.sin(a * 2) * .84, .95 * Math.sin(b) + .44 * Math.sin(offset)]);
-    });
+    const phase = offset + time * .27;
+    const cos = Math.cos(phase), sin = Math.sin(phase);
+    const amplitude = .83 + .40 * Math.cos(offset);
+    const depth = .44 * Math.sin(offset);
+    const points = bridgePoints;
+    for (let i = 0; i < points.length; i++) {
+      const sample = bridgeSamples[i];
+      const radius = 2.18 + amplitude * (sample.cos * cos - sample.sin * sin);
+      const z = .95 * (sample.sin * cos + sample.cos * sin) + depth;
+      project.into(radius * sample.x, radius * sample.y, z, points[i]);
+    }
     path(ctx, points, {
       color: row % 5 === 0 ? '#7ca7ffbc' : 'rgba(49,113,255,.36)',
       width: row % 5 === 0 ? 1.38 : .76,
@@ -244,13 +266,19 @@ function tracker(frame) {
   sceneBase(frame, .38);
   const project = camera(width, height, progress, x, y, .43 + Math.sin(time * .37) * .14);
   const spacing = width < 750 ? .56 : .64;
+  const points = Array.from({ length: 4 }, () => [0, 0]);
+  const side = [points[3], points[2], [0, 0], [0, 0]];
   for (const tile of tiles) {
     const tx = tile.x * spacing, tz = tile.z * .65;
     const wave = Math.sin(tile.x * .7 + tile.z * .8 - time * 2.30 - progress * 5);
     const ty = -tile.z * .31 + wave * (.16 + progress * .30);
     const a = .27, b = .28;
-    const points = [[tx-a,ty,tz+b], [tx+a,ty,tz+b], [tx+a,ty,tz-b], [tx-a,ty,tz-b]].map(project);
-    const side = [[tx-a,ty,tz-b], [tx+a,ty,tz-b], [tx+a,ty-.14,tz-b], [tx-a,ty-.14,tz-b]].map(project);
+    project.into(tx-a, ty, tz+b, points[0]);
+    project.into(tx+a, ty, tz+b, points[1]);
+    project.into(tx+a, ty, tz-b, points[2]);
+    project.into(tx-a, ty, tz-b, points[3]);
+    project.into(tx+a, ty-.14, tz-b, side[2]);
+    project.into(tx-a, ty-.14, tz-b, side[3]);
     path(ctx, side, { fill: '#0c1f58', color: '#122f77', close: true });
     const level = .12 + tile.power ** 2 * .62 + Math.max(0, wave) * .17;
     path(ctx, points, { color: `rgba(102,158,255,${level})`, fill: `rgba(44,100,255,${level})`, close: true });
@@ -285,7 +313,21 @@ function finance(frame) {
   }
 }
 
-function horizon({ ctx, width, height, progress, time, x }) {
+function drawPulses(ctx, width, height, time, pulses) {
+  if (!time) pulses.length = 0;
+  while (pulses.length && time - pulses[0].start >= 1.25) pulses.shift();
+  for (const { px, py, start } of pulses) {
+    const phase = Math.max(0, (time - start) / 1.25);
+    const size = 10 + phase * 105;
+    ctx.beginPath();
+    ctx.ellipse(px * width, py * height, size, size * .6, 0, 0, TAU);
+    ctx.strokeStyle = `rgba(103,153,255,${.45 * (1 - phase) ** 2})`;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+  }
+}
+
+function horizon({ ctx, width, height, progress, time, x, pulses }) {
   dust(ctx, width, height, time);
   const cx = width * (.50 + x * .03);
   const cy = height * .84;
@@ -307,9 +349,10 @@ function horizon({ ctx, width, height, progress, time, x }) {
       lightPacket(ctx, points, start, 14);
     }
   }
+  if (pulses) drawPulses(ctx, width, height, time, pulses);
 }
 
-const webLayers = ['database', 'api', 'interface'];
+const webLayers = ['database', 'ai', 'api', 'interface'];
 
 function stackProjection(width, height, time, x, y) {
   const yaw = -.56 + Math.sin(time * .4) * .13 + x * .19;
@@ -331,7 +374,7 @@ function stackArtwork(ctx, project, index, time, level) {
   const plate = (x, z, width, depth, fill, color = '#6498ff6b') => path(ctx,
     [[x, z], [x + width, z], [x + width, z + depth], [x, z + depth]].map(project), { color, fill, close: true });
 
-  if (index === 2) {
+  if (index === 3) {
     plate(-2.12, -1.11, 4.24, 2.22, '#07174dd0', '#719effa6');
     trace([[-2.12, .63], [2.12, .63]], '#5e91ff9e');
     for (let i = 0; i < 3; i++) {
@@ -345,7 +388,7 @@ function stackArtwork(ctx, project, index, time, level) {
     return;
   }
 
-  if (index === 1) {
+  if (index === 2) {
     for (const direction of [-1, 1]) {
       for (let row = 0; row < 3; row++) {
         const z = -.92 + row * .91;
@@ -367,6 +410,36 @@ function stackArtwork(ctx, project, index, time, level) {
     return;
   }
 
+  if (index === 1) {
+    const columns = [
+      { x: -1.65, zs: [-.78, 0, .78] },
+      { x: 0, zs: [-.96, -.32, .32, .96] },
+      { x: 1.65, zs: [-.56, .56] },
+    ];
+    for (let c = 0; c < columns.length - 1; c++) {
+      const a = columns[c], b = columns[c + 1];
+      for (let i = 0; i < a.zs.length; i++) {
+        for (let j = 0; j < b.zs.length; j++) {
+          const pulse = .25 + .45 * Math.max(0, Math.sin(time * 2.1 - c * 1.1 - i * .6 + j * .5));
+          trace([[a.x, a.zs[i]], [b.x, b.zs[j]]], `rgba(111,161,255,${.22 + pulse * (.32 + level * .45)})`, .95 + level * .35);
+          if ((i + j) % 2 === 0 && time) {
+            const t = (time * .72 + i * .23 + j * .17 + c * .35) % 1;
+            const [px, py] = project([a.x + (b.x - a.x) * t, a.zs[i] + (b.zs[j] - a.zs[i]) * t]);
+            ctx.fillStyle = level > .3 ? '#dcebff' : '#96bdff';
+            ctx.fillRect(px - 1.2, py - 1.2, 2.4, 2.4);
+          }
+        }
+      }
+    }
+    for (const [cIdx, col] of columns.entries()) {
+      for (const [nIdx, z] of col.zs.entries()) {
+        const glowAmt = .38 + .28 * Math.sin(time * 2.4 + cIdx + nIdx) + level * .3;
+        plate(col.x - .16, z - .16, .32, .32, `rgba(74,132,255,${glowAmt})`, level > .25 ? '#c6deff' : '#79a7ff');
+      }
+    }
+    return;
+  }
+
   for (let row = 0; row < 3; row++) {
     for (let col = 0; col < 9; col++) {
       const sweep = Math.max(0, Math.sin(time * 2.3 - col * .65 + row * .47));
@@ -381,7 +454,8 @@ function stackScene({ ctx, width, height, time, progress, x, y, layer, stackLeve
   glow(ctx, width * .53, height * .54, Math.min(width * .65, height * .89), .28);
   const project = stackProjection(width, height, time, x, y);
   const spacing = .80 + progress * .43;
-  const floor = -spacing - .58;
+  const gap = spacing * .68;
+  const floor = -1.5 * gap - .48;
   const left = -2.48, right = 2.48, near = -1.43, far = 1.43;
   for (let x = -4; x <= 4; x += .5) {
     path(ctx, [[x, floor, -2.7], [x, floor, 2.7]].map(project), { color: '#4a78ee24' });
@@ -392,9 +466,9 @@ function stackScene({ ctx, width, height, time, progress, x, y, layer, stackLeve
 
   const joints = [[left, near], [right, near], [left, far], [right, far]];
   for (const [index, [x, z]] of joints.entries()) {
-    path(ctx, [[x, -spacing - .09, z], [x, spacing + .08, z]].map(project), { color: '#5488ff7d' });
+    path(ctx, [[x, -1.5 * gap - .09, z], [x, 1.5 * gap + .08, z]].map(project), { color: '#5488ff7d' });
     const shift = (time * .54 + index * .24) % 1;
-    const [px, py] = project([x, spacing * (2 * shift - 1), z]);
+    const [px, py] = project([x, 1.5 * gap * (2 * shift - 1), z]);
     ctx.fillStyle = '#97baff';
     ctx.fillRect(px - 1, py - 1, 2, 2);
   }
@@ -403,9 +477,9 @@ function stackScene({ ctx, width, height, time, progress, x, y, layer, stackLeve
     const target = Number(layer === name);
     stackLevels[index] += (target - stackLevels[index]) * (time ? .18 : 1);
     const level = stackLevels[index];
-    const lift = (index - 1) * spacing + Math.sin(time * 1.27 + index * 1.21) * .067 + level * .075;
-    const low = lift - (.095 + level * .032);
-    const slide = level * (index === 1 ? -.30 : .24);
+    const lift = (index - 1.5) * gap + Math.sin(time * 1.27 + index * 1.21) * .055 + level * .072;
+    const low = lift - (.085 + level * .028);
+    const slide = level * (index % 2 === 1 ? -.30 : .24);
     const projectPlate = ([x, y, z]) => project([x + slide, y, z - level * .16]);
     const top = [[left, lift, near], [right, lift, near], [right, lift, far], [left, lift, far]].map(projectPlate);
     const front = [[left, low, near], [right, low, near], [right, lift, near], [left, lift, near]].map(projectPlate);
@@ -428,13 +502,27 @@ function stackScene({ ctx, width, height, time, progress, x, y, layer, stackLeve
   }
 }
 
+const signalBands = [-1, 1, 0].map(side => ({
+  side,
+  samples: Array.from({ length: 43 }, (_, step) => {
+    const t = step / 42;
+    let curve = .65 + .14 * Math.cos(t * 4.6 - .6) - t * .12;
+    if (side < 0) curve = .50 + .29 * Math.sin(t * 2.4 + .2) - .26 * t;
+    if (side > 0) curve = .24 + .42 * t - .16 * Math.sin(t * Math.PI);
+    return { x: side > 0 ? 1.12 - t * 1.16 : -.12 + t * 1.16, curve, phase: t * 3.3 + side };
+  }),
+}));
+const signalPoints = Array.from({ length: 43 }, () => [0, 0]);
+const signalDrift = new Float64Array(43);
+
 function signals({ ctx, width, height, time, progress, x, y, pulses }) {
   const compact = width < 600;
   const radius = Math.min(width * .65, height * .9);
   glow(ctx, width * (.62 + Math.sin(time * .36) * .16), height * (.47 + Math.cos(time * .32) * .11), radius, .20);
   glow(ctx, width * (.20 + Math.cos(time * .29) * .09), height * (.79 + Math.sin(time * .51) * .07), radius * .79, .14);
   const density = Math.min(stars.length, Math.max(compact ? 75 : 110, Math.round(width * height / 5200)));
-  for (const star of stars.slice(0, density)) {
+  for (let i = 0; i < density; i++) {
+    const star = stars[i];
     const px = (star.x + time * (.003 + star.z * .007)) % 1 * width;
     const py = (star.y + time * .008) % 1 * height + Math.sin(time * .76 + star.z * TAU) * 6;
     const glimmer = .48 + .52 * (.5 + .5 * Math.sin(time * (1 + star.z * 1.34) + star.x * 18)) ** 2;
@@ -444,25 +532,20 @@ function signals({ ctx, width, height, time, progress, x, y, pulses }) {
     ctx.fillRect(px, py, size, size + (star.z > .86 ? 3.5 : 0));
   }
 
-  for (const side of [-1, 1, 0]) {
+  for (const { side, samples } of signalBands) {
+    for (let i = 0; i < samples.length; i++) signalDrift[i] = Math.sin(samples[i].phase + time * .52);
     const lineCount = side === 0 ? (compact ? 3 : 5) : (compact ? 7 : 12);
     const gradient = ctx.createLinearGradient(0, 0, width, 0);
     gradient.addColorStop(0, side < 0 ? '#487cff81' : '#274b9a13');
     gradient.addColorStop(.49, side === 0 ? '#427af03f' : '#497cf050');
     gradient.addColorStop(1, side > 0 ? '#487cff81' : '#274b9a13');
     for (let line = 0; line < lineCount; line++) {
-      const points = Array.from({ length: 43 }, (_, step) => {
-        const t = step / 42;
-        const spread = (line - (lineCount - 1) * .5) * (compact ? 7 : 12);
-        const drift = Math.sin(t * 3.3 + time * .52 + side) * (15 + line * .55);
-        let curve = .65 + .14 * Math.cos(t * 4.6 - .6) - t * .12;
-        if (side < 0) curve = .50 + .29 * Math.sin(t * 2.4 + .2) - .26 * t;
-        if (side > 0) curve = .24 + .42 * t - .16 * Math.sin(t * Math.PI);
-        return [
-          (side > 0 ? 1.12 - t * 1.16 : -.12 + t * 1.16) * width + x * 13,
-          curve * height + spread + drift + y * 17 + (progress - .5) * 31,
-        ];
-      });
+      const spread = (line - (lineCount - 1) * .5) * (compact ? 7 : 12);
+      const points = signalPoints;
+      for (let i = 0; i < samples.length; i++) {
+        points[i][0] = samples[i].x * width + x * 13;
+        points[i][1] = samples[i].curve * height + spread + signalDrift[i] * (15 + line * .55) + y * 17 + (progress - .5) * 31;
+      }
       path(ctx, points, { color: gradient, width: line % 4 === 0 ? 1.05 : .65 });
       if (line % 3 !== 1 || !time) continue;
       const offset = (time * (7.2 + line * .17) + line * 6 + side * 3) % 34;
@@ -487,51 +570,118 @@ function signals({ ctx, width, height, time, progress, x, y, pulses }) {
     }
   }
 
-  if (!time) pulses.length = 0;
-  while (pulses.length && time - pulses[0].start >= 1.25) pulses.shift();
-  for (const { px, py, start } of pulses) {
-    const phase = Math.max(0, (time - start) / 1.25);
-    const size = 10 + phase * 105;
-    ctx.beginPath();
-    ctx.ellipse(px * width, py * height, size, size * .6, 0, 0, TAU);
-    ctx.strokeStyle = `rgba(103,153,255,${.45 * (1 - phase) ** 2})`;
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
-  }
+  drawPulses(ctx, width, height, time, pulses);
 }
 
 const scenes = { portal, bridge, shop, tracker, finance, horizon, stack: stackScene, signals };
 
-export function createScene(canvas, onResize) {
+export function createPainter(name) {
+  const drawScene = scenes[name];
+  const stackLevels = name === 'stack' ? [0, 0, 0, 1] : undefined;
+  return (ctx, frame) => {
+    ctx.clearRect(0, 0, frame.width, frame.height);
+    drawScene({ ...frame, ctx, stackLevels });
+  };
+}
+
+let worker;
+let workerUnavailable = false;
+let sceneId = 0;
+const receivers = new Map();
+
+function stopWorker() {
+  workerUnavailable = true;
+  worker?.terminate();
+  worker = null;
+  for (const receive of receivers.values()) receive(null);
+}
+
+function artworkWorker() {
+  if (worker || workerUnavailable) return worker;
+  if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' ||
+      typeof OffscreenCanvas.prototype.transferToImageBitmap !== 'function') {
+    workerUnavailable = true;
+    return null;
+  }
+  try {
+    worker = new Worker(new URL('./art-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => receivers.get(data.id)(data.bitmap);
+    worker.onerror = stopWorker;
+    worker.onmessageerror = stopWorker;
+  } catch {
+    stopWorker();
+  }
+  return worker;
+}
+
+export function createScene(canvas, onResize, requestFrame) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  let width = 0, height = 0;
-  const drawScene = scenes[canvas.dataset.scene];
-  const stackLevels = drawScene === stackScene ? [0, 0, 1] : undefined;
-  const pulses = drawScene === signals ? [] : undefined;
+  const name = canvas.dataset.scene;
+  const id = sceneId++;
+  const paint = createPainter(name);
+  const pulses = name === 'signals' || name === 'horizon' ? [] : undefined;
+  let latest, inFlight, readyBitmap;
+  let width = 0, height = 0, ratio = 1;
+
+  function submit(frame) {
+    latest = frame;
+    const renderer = artworkWorker();
+    if (!renderer) {
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      paint(ctx, frame);
+    } else if (!inFlight) {
+      inFlight = frame;
+      renderer.postMessage({ id, name, frame, ratio, pixelsX: canvas.width, pixelsY: canvas.height });
+    }
+  }
+
+  receivers.set(id, bitmap => {
+    const finished = inFlight;
+    inFlight = null;
+    readyBitmap?.close();
+    readyBitmap = null;
+    if (document.hidden) {
+      bitmap?.close();
+      return;
+    }
+    readyBitmap = bitmap;
+    if (bitmap) requestFrame();
+    if (latest && (!bitmap || latest !== finished)) submit(latest);
+  });
+
   const observer = new ResizeObserver(([entry]) => {
     width = entry.contentRect.width;
     height = entry.contentRect.height;
     const compactScreen = innerWidth <= 740;
     const pixelBudget = compactScreen ? 420_000 : 1_050_000;
-    const ratio = Math.min(devicePixelRatio || 1, compactScreen ? 1.2 : 1.28, Math.sqrt(pixelBudget / Math.max(1, width * height)));
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ratio = Math.min(devicePixelRatio || 1, compactScreen ? 1.2 : 1.28, Math.sqrt(pixelBudget / Math.max(1, width * height)));
+    const pixelsX = Math.round(width * ratio), pixelsY = Math.round(height * ratio);
+    if (canvas.width !== pixelsX) canvas.width = pixelsX;
+    if (canvas.height !== pixelsY) canvas.height = pixelsY;
     onResize();
   });
   observer.observe(canvas);
   return {
     element: canvas,
+    present(visible) {
+      if (!readyBitmap) return;
+      if (visible && readyBitmap.width === canvas.width && readyBitmap.height === canvas.height) {
+        ctx.globalCompositeOperation = 'copy';
+        ctx.drawImage(readyBitmap, 0, 0);
+      }
+      readyBitmap.close();
+      readyBitmap = null;
+    },
     pulse(px, py, start) {
       if (!pulses) return;
       if (pulses.length === 4) pulses.shift();
       pulses.push({ px, py, start });
     },
     draw(time = 0, progress = 0, x = 0, y = 0) {
-      if (!width || !height) return;
-      ctx.clearRect(0, 0, width, height);
-      drawScene({ ctx, width, height, time, progress, x, y, layer: canvas.dataset.layer, stackLevels, pulses });
+      if (!canvas.width || !canvas.height || !width || !height) return;
+      submit({ width, height, time, progress, x, y, layer: canvas.dataset.layer, pulses });
     },
   };
 }

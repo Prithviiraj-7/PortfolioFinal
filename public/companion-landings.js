@@ -1,4 +1,4 @@
-﻿const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
 export function createTextLandings(button) {
   const hero = document.querySelector('.hero');
@@ -45,11 +45,14 @@ export function createTextLandings(button) {
 
     for (const heading of document.querySelectorAll(headings)) {
       const words = [...heading.children].filter(el => el.tagName === 'SPAN');
+      const sticky = heading.id === 'hero-title';
+      const transform = sticky && getComputedStyle(heading).transform;
+      const revealY = transform && transform !== 'none' ? new DOMMatrixReadOnly(transform).m42 : 0;
       const first = words[0]?.getBoundingClientRect();
       if (!first) continue;
       for (const word of words) {
-        const box = word.getBoundingClientRect();
-        if (Math.abs(box.top - first.top) < 4) add(word, box, box.top + box.height * .165, heading.id === 'hero-title');
+        const box = word === words[0] ? first : word.getBoundingClientRect();
+        if (Math.abs(box.top - first.top) < 4) add(word, box, box.top + box.height * .165 - revealY, sticky);
       }
     }
     const range = document.createRange();

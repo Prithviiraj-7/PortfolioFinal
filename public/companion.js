@@ -1,4 +1,4 @@
-﻿import { createTextLandings } from './companion-landings.js';
+import { createTextLandings } from './companion-landings.js';
 
 import { createDialogue } from './companion-dialogue.js';
 import { createCompanionActions } from './companion-actions.js';
@@ -16,6 +16,22 @@ export function createCompanion(redraw, scrollPage) {
   const { layout, update } = landings;
   const chapters = [...document.querySelectorAll('article.chapter')];
   let chapterBounds = [];
+  async function decodeSheet(name) {
+    const image = new Image();
+    image.src = new URL(name, import.meta.url).href;
+    await image.decode();
+  }
+
+  let prepared = false;
+  const ready = Promise.allSettled([
+    decodeSheet('./hoodie-mascot.webp'),
+    decodeSheet('./hoodie-gestures.webp'),
+    document.fonts.load('700 1em "Space Grotesk"'),
+  ]).then(([base, gestures]) => {
+    prepared = base.status === 'fulfilled';
+    button.toggleAttribute('data-gestures-ready', gestures.status === 'fulfilled');
+  });
+
   let state = 'new';
   let motion = true;
   let support;
@@ -37,6 +53,7 @@ export function createCompanion(redraw, scrollPage) {
   let throwOrigin;
   let travel;
   let edgeDirection = 0;
+  let dragNeedsPaint = false;
   const actions = createCompanionActions(button,
     () => state === 'rest' && !gesture && !keyboardHeld && !pendingTap && support,
     dialogue.hintHighFive);
@@ -48,11 +65,12 @@ export function createCompanion(redraw, scrollPage) {
 
   function display() {
     button.style.transform = `translate3d(${(x - layout.half).toFixed(2)}px, ${(y - layout.body).toFixed(2)}px, 0)`;
-    button.dataset.state = state;
+    if (button.dataset.state !== state) button.dataset.state = state;
     const greeting = support?.closest('#hero-title, #contact-title');
     const posed = (state !== 'rest' && state !== 'held') || performance.now() < quietPoseUntil;
-    button.dataset.pose = posed ? 'jump' : greeting ? 'wave' : 'stand';
-    button.hidden = false;
+    const pose = posed ? 'jump' : greeting ? 'wave' : 'stand';
+    if (button.dataset.pose !== pose) button.dataset.pose = pose;
+    if (button.hidden) button.hidden = false;
     const landing = gesture?.dragged && dropTarget();
     if (landing) target.style.transform = `translate3d(${x - 17}px, ${landing.y - 4}px, 0)`;
     target.hidden = !landing;
@@ -87,8 +105,8 @@ export function createCompanion(redraw, scrollPage) {
       }
       if (trick) {
         actions.bow();
-        dialogue.show('And we’re here!');
-      } else if (manualFlight === 'throw') dialogue.show(underCanopy ? 'Glad I packed that.' : 'Made it!', 1250);
+        dialogue.show('We’ve arrived!');
+      } else if (manualFlight === 'throw') dialogue.show(underCanopy ? 'Safe landing!' : 'Made it!', 1250);
       else if (manualFlight === 'drop') dialogue.show('Right on the spot.', 1250);
       manualFlight = '';
     }
@@ -140,9 +158,13 @@ export function createCompanion(redraw, scrollPage) {
     else { state = 'waiting'; support = null; }
   }
 
-  function measure(scroll) {
+  function measure(scroll, maxScroll) {
+    if (!prepared) return;
+    const previousWidth = layout.width;
     const previousHeight = layout.height;
     landings.measure(scroll);
+    layout.maxScroll = maxScroll;
+    if (previousWidth && previousWidth !== layout.width) cancelTravel();
     if (layout.height !== previousHeight && ['falling', 'gliding', 'waiting'].includes(state)) {
       y = clamp(y, layout.header + layout.body, layout.height - 4);
     }
@@ -150,10 +172,10 @@ export function createCompanion(redraw, scrollPage) {
       const rect = chapter.getBoundingClientRect();
       return { id: chapter.id, top: rect.top + scroll, bottom: rect.bottom + scroll };
     });
-    if (state === 'rest') actions.idle();
   }
 
   function position(scroll, progress, fullMotion) {
+    if (!prepared || !layout.width) return;
     const firstPosition = state === 'new';
     update(scroll, progress);
     const readingLine = scroll + (layout.header + layout.height) / 2;
@@ -261,10 +283,17 @@ export function createCompanion(redraw, scrollPage) {
   }
 
   function tick(interval) {
+    if (dragNeedsPaint) {
+      dragNeedsPaint = false;
+      if (gesture?.dragged) display();
+    }
     if (gesture?.dragged && edgeDirection) {
       const before = scrollY;
-      window.scrollBy({ top: edgeDirection * Math.min(interval, 40) * .72, behavior: 'instant' });
-      if (scrollY !== before) return true;
+      const next = clamp(before + edgeDirection * Math.min(interval, 40) * .72, 0, layout.maxScroll);
+      if (Math.abs(next - before) >= .5) {
+        scrollPage(next);
+        return true;
+      }
     }
     if (state === 'waiting' && motion && layout.visible.length) state = 'gliding';
     if (state === 'rest' && quietPoseUntil) {
@@ -313,7 +342,7 @@ export function createCompanion(redraw, scrollPage) {
     resetCharge();
     chargeTimer = setTimeout(() => {
       button.setAttribute('data-charged', '');
-      dialogue.show('Okay, let go!');
+      dialogue.show('Ready for launch!');
       display();
     }, 520);
   }
@@ -348,7 +377,7 @@ export function createCompanion(redraw, scrollPage) {
   }
 
   function jump(charged = false) {
-    if (motion || charged) dialogue.show(charged ? 'Watch this!' : 'Woo!', 1200);
+    if (motion || charged) dialogue.show(charged ? 'Here I go!' : 'A little jump!', 1200);
     const speed = Math.min(510, layout.height * .62);
     toss(0, -speed * (charged ? 1.35 : 1), 'jump', !charged);
   }
@@ -380,11 +409,11 @@ export function createCompanion(redraw, scrollPage) {
     const fromTop = event.clientY - layout.header;
     const fromBottom = layout.height - event.clientY;
     edgeDirection = fromTop < edge ? -clamp(1 - fromTop / edge, 0, 1) : clamp(1 - fromBottom / edge, 0, 1);
-    if (edgeDirection) redraw();
     const samples = gesture.samples;
     samples.push({ x, y, time: event.timeStamp });
     while (samples.length > 1 && samples[0].time < event.timeStamp - 110) samples.shift();
-    display();
+    dragNeedsPaint = true;
+    redraw();
   }
 
   function release(event, cancelled = false) {
@@ -472,7 +501,7 @@ export function createCompanion(redraw, scrollPage) {
     redraw();
   }
 
-  for (const type of ['wheel', 'pointerdown', 'resize']) {
+  for (const type of ['wheel', 'pointerdown']) {
     window.addEventListener(type, cancelTravel, { passive: true, capture: true });
   }
 
@@ -506,7 +535,7 @@ export function createCompanion(redraw, scrollPage) {
     const surface = landings.titleSurface(heading);
     if (!surface) return false;
     const fromScroll = scrollY;
-    const toScroll = clamp(surface.top - (layout.height + layout.header) / 2, 0, document.documentElement.scrollHeight - layout.height);
+    const toScroll = clamp(surface.top - (layout.height + layout.header) / 2, 0, layout.maxScroll);
     travel = { chapter, surface, fromX: x, fromY: y, fromScroll, toScroll, started: performance.now(),
       duration: Math.min(1200, 700 + Math.abs(toScroll - fromScroll) * .32) };
     actions.stop();
@@ -527,6 +556,7 @@ export function createCompanion(redraw, scrollPage) {
   }
 
   document.addEventListener('keydown', event => {
+    if (document.body.classList.contains('drawer-open')) return;
     if (gesture || button.hidden || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     const focused = event.target === button;
     if (!focused && (event.target.isContentEditable || event.target.closest?.('input, textarea, select, button, a, summary, [role="textbox"]') || !window.getSelection()?.isCollapsed)) return;
@@ -572,7 +602,7 @@ export function createCompanion(redraw, scrollPage) {
     jump(resetCharge());
   });
 
-  return { measure, position, tick, advanceTravel, cancelTravel,
+  return { ready, measure, position, tick, advanceTravel, cancelTravel,
     isLandingTitle: heading => heading.contains(travel?.surface.element ?? support ?? null),
   };
 }
