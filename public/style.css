@@ -731,6 +731,7 @@ h2 { font-size: clamp(4.2rem, 10vw, 10rem); line-height: .84; letter-spacing: -.
   inset: 0;
   pointer-events: none;
   overflow: hidden;
+  clip-path: inset(.8px);
   filter: url(#companion-alpha);
   transform-origin: 50% 95%;
 }
